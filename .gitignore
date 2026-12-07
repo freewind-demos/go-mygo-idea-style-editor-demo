@@ -1,0 +1,6 @@
+# 编译产物
+/go-mygo-idea-style-editor-demo
+*.exe
+*.test
+*.out
+.DS_Store
