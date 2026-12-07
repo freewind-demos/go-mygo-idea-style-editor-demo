@@ -12,12 +12,14 @@ import (
 	"github.com/egoist/mygo/ui"
 )
 
-// CommandID 表示编辑器支持的 33 个标准 IDEA 风格命令标识
+// CommandID 表示编辑器支持的 35 个标准 IDEA 风格命令标识
 type CommandID string
 
-// 定义全部 33 个编辑器命令常量
+// 定义全部 35 个编辑器命令常量
 const (
 	CmdCollapseToSingleCursor     CommandID = "collapseToSingleCursor"
+	CmdCopy                       CommandID = "copy"
+	CmdCut                        CommandID = "cut"
 	CmdMoveToLineStart            CommandID = "moveToLineStart"
 	CmdMoveToLineEnd              CommandID = "moveToLineEnd"
 	CmdMoveToFileStart            CommandID = "moveToFileStart"
@@ -145,7 +147,7 @@ func kb(key ui.Key, code ui.KeyCode, mods ui.Modifiers, label string) KeyBinding
 	return KeyBinding{Key: key, Code: code, Mods: mods, KeyLabel: label}
 }
 
-// CommandSpecs 为全量 33 条命令的单一事实来源（SSOT）
+// CommandSpecs 为全量 35 条命令的单一事实来源（SSOT）
 var CommandSpecs = []CommandSpec{
 	// 通用控制（在侧边栏顶部独立控件区域渲染）
 	{
@@ -214,6 +216,20 @@ var CommandSpecs = []CommandSpec{
 	},
 
 	// 行编辑
+	{
+		ID:                  CmdCopy,
+		Group:               GroupLineEdit,
+		Title:               "复制行/选区",
+		DefaultBinding:      kb(ui.KeyC, ui.CodeKeyC, ui.Cmd, "C"),
+		RequiresEditorFocus: true,
+	},
+	{
+		ID:                  CmdCut,
+		Group:               GroupLineEdit,
+		Title:               "剪切行/选区",
+		DefaultBinding:      kb(ui.KeyX, ui.CodeKeyX, ui.Cmd, "X"),
+		RequiresEditorFocus: true,
+	},
 	{
 		ID:                  CmdDeleteLine,
 		Group:               GroupLineEdit,
@@ -441,7 +457,7 @@ func IsCommandEnabled(id CommandID, caps map[LanguageCapability]bool) bool {
 	return caps[spec.RequiredCap]
 }
 
-// CreateDefaultKeymapConfig 构造包含全部 33 条 macOS IDEA 默认快捷键的初始配置
+// CreateDefaultKeymapConfig 构造包含全部 35 条 macOS IDEA 默认快捷键的初始配置
 func CreateDefaultKeymapConfig() KeymapConfig {
 	bindings := make(map[CommandID]KeyBinding, len(CommandSpecs))
 	for _, spec := range CommandSpecs {
@@ -751,6 +767,32 @@ func keymapConfigPath() (string, error) {
 	return filepath.Join(wd, "keymap.json"), nil
 }
 
+// autoRestoredCommands 列出旧配置文件可能缺失、但必须在加载时补齐的文本命令
+// 它们对应 macOS 系统级 Copy/Cut，缺失会让无选区复制直接落到原生空操作
+var autoRestoredCommands = []CommandID{CmdCopy, CmdCut}
+
+// normalizeLoadedKeymap 为读到的配置补齐必需的文本命令与缺失的按键展示标签
+// 只在内存里补，不写回磁盘，也不改动用户的 keymap.json；
+// 除这两条文本命令外，其它命令被用户清空后仍保持清空状态。
+func normalizeLoadedKeymap(loaded KeymapConfig, def KeymapConfig) KeymapConfig {
+	if loaded.Bindings == nil {
+		loaded.Bindings = map[CommandID]KeyBinding{}
+	}
+	for _, id := range autoRestoredCommands {
+		if _, exists := loaded.Bindings[id]; !exists {
+			loaded.Bindings[id] = def.Bindings[id]
+		}
+	}
+	// 补齐早期版本写入时缺失的按键展示标签
+	for id, b := range loaded.Bindings {
+		if b.KeyLabel == "" {
+			b.KeyLabel = ReadableKeyLabel(b.Key, b.Code)
+			loaded.Bindings[id] = b
+		}
+	}
+	return loaded
+}
+
 // LoadKeymapConfig 从仓库根目录 keymap.json 加载快捷键设置，若不存在则回退到默认配置
 func LoadKeymapConfig() KeymapConfig {
 	def := CreateDefaultKeymapConfig()
@@ -766,17 +808,7 @@ func LoadKeymapConfig() KeymapConfig {
 	if err := json.Unmarshal(data, &loaded); err != nil {
 		return def
 	}
-	if loaded.Bindings == nil {
-		loaded.Bindings = map[CommandID]KeyBinding{}
-	}
-	// 补齐后续版本新增命令的缺失键位label
-	for id, b := range loaded.Bindings {
-		if b.KeyLabel == "" {
-			b.KeyLabel = ReadableKeyLabel(b.Key, b.Code)
-			loaded.Bindings[id] = b
-		}
-	}
-	return loaded
+	return normalizeLoadedKeymap(loaded, def)
 }
 
 // SaveKeymapConfig 将当前快捷键配置序列化保存至仓库根目录 keymap.json

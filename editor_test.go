@@ -7,6 +7,7 @@ import (
 	"testing"
 
 	"github.com/egoist/mygo/ui"
+	"github.com/egoist/mygo/ui/editor"
 )
 
 // newTestController 构造隔离持久化配置、使用默认全量键位的测试控制器
@@ -419,5 +420,261 @@ func TestKeymapConfigPathInRepoRoot(t *testing.T) {
 	}
 	if _, err := os.Stat(filepath.Join(repoDir, "go.mod")); err != nil {
 		t.Fatalf("keymap.json 所在目录 %q 未找到 go.mod: %v", repoDir, err)
+	}
+}
+
+// captureClipboard 把控制器剪贴板端口换成内存记录器，返回读取最近一次写入内容的函数
+func captureClipboard(ctrl *EditorController) func() string {
+	written := ""
+	ctrl.writeClipboard = func(payload string) { written = payload }
+	return func() string { return written }
+}
+
+// TestCopyCutWithoutSelectionByLine 验证无选区时按整行复制与剪切、光标保持与 Undo 恢复
+func TestCopyCutWithoutSelectionByLine(t *testing.T) {
+	src := "alpha\nbeta\ngamma"
+
+	ctrl := newTestController(LangPlainText, src)
+	clip := captureClipboard(ctrl)
+	ctrl.applySelections([]Selection{Collapsed(7)})
+
+	// 单光标复制：内容为「当前行 + 末尾换行」，文本与光标都不变
+	if !ctrl.ExecuteCommand(CmdCopy, false, false) {
+		t.Fatal("无选区时复制命令应被消费")
+	}
+	if got := clip(); got != "beta\n" {
+		t.Fatalf("单光标复制内容应为 %q，实际为 %q", "beta\n", got)
+	}
+	if ctrl.EditorState.Buffer.String() != src {
+		t.Fatalf("复制不应修改文本，实际为 %q", ctrl.EditorState.Buffer.String())
+	}
+	if sel := ctrl.CurrentSelections()[0]; sel != Collapsed(7) {
+		t.Fatalf("复制不应移动光标，实际为 %+v", sel)
+	}
+
+	// 单光标剪切：剪贴板同复制，文本删掉整行并保持原列，Cmd+Z 可完整恢复文本
+	if !ctrl.ExecuteCommand(CmdCut, false, false) {
+		t.Fatal("无选区时剪切命令应被消费")
+	}
+	if got := clip(); got != "beta\n" {
+		t.Fatalf("单光标剪切内容应为 %q，实际为 %q", "beta\n", got)
+	}
+	if got := ctrl.EditorState.Buffer.String(); got != "alpha\ngamma" {
+		t.Fatalf("剪切后文本应为 %q，实际为 %q", "alpha\ngamma", got)
+	}
+	if sel := ctrl.CurrentSelections()[0]; sel != Collapsed(7) {
+		t.Fatalf("剪切后光标应停在原列偏移 7，实际为 %+v", sel)
+	}
+	if !ctrl.EditorState.Run(editor.Undo) {
+		t.Fatal("剪切后应存在可撤销步骤")
+	}
+	if got := ctrl.EditorState.Buffer.String(); got != src {
+		t.Fatalf("Cmd+Z 应恢复剪切前的文本 %q，实际为 %q", src, got)
+	}
+
+	// 完全空文档无行可复制，剪贴板得到空串
+	empty := newTestController(LangPlainText, "")
+	emptyClip := captureClipboard(empty)
+	empty.ExecuteCommand(CmdCopy, false, false)
+	if got := emptyClip(); got != "" {
+		t.Fatalf("空文档复制内容应为空串，实际为 %q", got)
+	}
+}
+
+// TestCopyCutMultiCaretLineDedup 验证多光标无选区时按行号升序去重，同行多光标只复制一次
+func TestCopyCutMultiCaretLineDedup(t *testing.T) {
+	src := "alpha\nbeta\ngamma\ndelta"
+	// 行首偏移：alpha=0, beta=6, gamma=11, delta=17
+	ctrl := newTestController(LangPlainText, src)
+	clip := captureClipboard(ctrl)
+
+	// 乱序的三行光标应输出按行号升序的三行文本
+	ctrl.applySelections([]Selection{Collapsed(13), Collapsed(0), Collapsed(6)})
+	if !ctrl.ExecuteCommand(CmdCopy, false, false) {
+		t.Fatal("多光标无选区时复制命令应被消费")
+	}
+	if got := clip(); got != "alpha\nbeta\ngamma\n" {
+		t.Fatalf("多光标跨行复制内容应为 %q，实际为 %q", "alpha\nbeta\ngamma\n", got)
+	}
+
+	// 同一行内的两个光标只复制一次
+	ctrl.applySelections([]Selection{Collapsed(1), Collapsed(3)})
+	ctrl.ExecuteCommand(CmdCopy, false, false)
+	if got := clip(); got != "alpha\n" {
+		t.Fatalf("同一行多光标复制内容应为 %q，实际为 %q", "alpha\n", got)
+	}
+
+	// 剪切跨行多光标：删除第 1 行与第 3 行，剩余行与光标数量保持可撤销
+	ctrl.applySelections([]Selection{Collapsed(0), Collapsed(13)})
+	ctrl.ExecuteCommand(CmdCut, false, false)
+	if got := clip(); got != "alpha\ngamma\n" {
+		t.Fatalf("多光标剪切内容应为 %q，实际为 %q", "alpha\ngamma\n", got)
+	}
+	if got := ctrl.EditorState.Buffer.String(); got != "beta\ndelta" {
+		t.Fatalf("多光标剪切后文本应为 %q，实际为 %q", "beta\ndelta", got)
+	}
+	sels := ctrl.CurrentSelections()
+	if len(sels) != 2 || sels[0] != Collapsed(0) || sels[1] != Collapsed(5) {
+		t.Fatalf("多光标剪切后光标应落在 [0,5]，实际为 %+v", sels)
+	}
+	if !ctrl.EditorState.Run(editor.Undo) {
+		t.Fatal("多光标剪切后应存在可撤销步骤")
+	}
+	if got := ctrl.EditorState.Buffer.String(); got != src {
+		t.Fatalf("Cmd+Z 应恢复多光标剪切前文本 %q，实际为 %q", src, got)
+	}
+	if n := len(ctrl.CurrentSelections()); n != 2 {
+		t.Fatalf("Cmd+Z 后应仍保留 2 个光标，实际为 %d", n)
+	}
+}
+
+// TestCopyCutWithSelectionKeepsRangeSemantics 验证存在选区时只处理非空选区，折叠光标不额外删除
+func TestCopyCutWithSelectionKeepsRangeSemantics(t *testing.T) {
+	src := "abcdef\nghij"
+	ctrl := newTestController(LangPlainText, src)
+	clip := captureClipboard(ctrl)
+
+	// 两段非空选区以换行拼接："abc" 与 "ghi"
+	ctrl.applySelections([]Selection{{Anchor: 0, Head: 3}, {Anchor: 7, Head: 10}})
+	ctrl.ExecuteCommand(CmdCopy, false, false)
+	if got := clip(); got != "abc\nghi" {
+		t.Fatalf("多选区复制内容应为 %q，实际为 %q", "abc\nghi", got)
+	}
+
+	// 剪切两段选区：只移除这两段，光标折叠到移除后的位置
+	ctrl.ExecuteCommand(CmdCut, false, false)
+	if got := clip(); got != "abc\nghi" {
+		t.Fatalf("多选区剪切内容应为 %q，实际为 %q", "abc\nghi", got)
+	}
+	if got := ctrl.EditorState.Buffer.String(); got != "def\nj" {
+		t.Fatalf("多选区剪切后文本应为 %q，实际为 %q", "def\nj", got)
+	}
+	sels := ctrl.CurrentSelections()
+	if len(sels) != 2 || sels[0] != Collapsed(0) || sels[1] != Collapsed(4) {
+		t.Fatalf("多选区剪切后光标应落在 [0,4]，实际为 %+v", sels)
+	}
+	ctrl.EditorState.Run(editor.Undo)
+	if got := ctrl.EditorState.Buffer.String(); got != src {
+		t.Fatalf("Cmd+Z 应恢复多选区剪切前文本 %q，实际为 %q", src, got)
+	}
+
+	// 非空选区与折叠光标混排：折叠光标不参与复制，也不额外吞掉字符
+	mixed := newTestController(LangPlainText, src)
+	mixedClip := captureClipboard(mixed)
+	mixed.applySelections([]Selection{{Anchor: 0, Head: 3}, Collapsed(8)})
+	mixed.ExecuteCommand(CmdCopy, false, false)
+	if got := mixedClip(); got != "abc" {
+		t.Fatalf("混排时复制内容只应包含非空选区 %q，实际为 %q", "abc", got)
+	}
+	mixed.ExecuteCommand(CmdCut, false, false)
+	if got := mixed.EditorState.Buffer.String(); got != "def\nghij" {
+		t.Fatalf("混排剪切应只移除选区得到 %q，实际为 %q", "def\nghij", got)
+	}
+	mixedSels := mixed.CurrentSelections()
+	if len(mixedSels) != 2 || mixedSels[0] != Collapsed(0) || mixedSels[1] != Collapsed(5) {
+		t.Fatalf("混排剪切后光标应落在 [0,5]，实际为 %+v", mixedSels)
+	}
+}
+
+// TestCopyCutInputRouting 验证 Cmd+C/Cmd+X 按键与系统编辑菜单文本命令都被接管
+func TestCopyCutInputRouting(t *testing.T) {
+	src := "alpha\nbeta"
+	ctrl := newTestController(LangPlainText, src)
+	clip := captureClipboard(ctrl)
+	ctrl.applySelections([]Selection{Collapsed(0)})
+
+	// 物理按键路径：Cmd+C 命中复制并写入整行
+	if !ctrl.HandleEditorInput(ui.InputEvent{Kind: ui.InputKeyDown, Key: ui.KeyC, Code: ui.CodeKeyC, Mods: ui.Cmd}) {
+		t.Fatal("Cmd+C 应被状态机接管")
+	}
+	if got := clip(); got != "alpha\n" {
+		t.Fatalf("Cmd+C 应写入 %q，实际为 %q", "alpha\n", got)
+	}
+
+	// 系统菜单路径："copy" 文本命令同样走整行语义
+	if !ctrl.HandleEditorInput(ui.InputEvent{Kind: ui.InputCommand, Text: "copy"}) {
+		t.Fatal("系统编辑菜单的 copy 应被接管")
+	}
+	if got := clip(); got != "alpha\n" {
+		t.Fatalf("菜单 copy 应写入 %q，实际为 %q", "alpha\n", got)
+	}
+
+	// 物理按键路径：Cmd+X 命中剪切并删除整行
+	if !ctrl.HandleEditorInput(ui.InputEvent{Kind: ui.InputKeyDown, Key: ui.KeyX, Code: ui.CodeKeyX, Mods: ui.Cmd}) {
+		t.Fatal("Cmd+X 应被状态机接管")
+	}
+	if got := clip(); got != "alpha\n" {
+		t.Fatalf("Cmd+X 应写入 %q，实际为 %q", "alpha\n", got)
+	}
+	if got := ctrl.EditorState.Buffer.String(); got != "beta" {
+		t.Fatalf("Cmd+X 后文本应为 %q，实际为 %q", "beta", got)
+	}
+}
+
+// TestHeadlessCopyCutKeyFlow 用无头 Tester 验证聚焦编辑器后 ⌘C/⌘X 真实按键流确实写入剪贴板
+func TestHeadlessCopyCutKeyFlow(t *testing.T) {
+	src := "alpha\nbeta"
+	ctrl := newTestController(LangPlainText, src)
+	clip := captureClipboard(ctrl)
+	tester := ui.NewTester(NewEditorApp(ctrl).Render, 1280, 820)
+	tester.Frame()
+
+	// 光标停在第 1 行，⌘C 应复制整行而不是被原生文本系统当空操作
+	tester.Key(ui.Cmd, ui.KeyC)
+	if got := clip(); got != "alpha\n" {
+		t.Fatalf("无选区按 ⌘C 应复制当前整行 %q，实际为 %q", "alpha\n", got)
+	}
+	if got := ctrl.EditorState.Buffer.String(); got != src {
+		t.Fatalf("⌘C 不应修改文本，实际为 %q", got)
+	}
+
+	// ⌘X 应删除该行并压入可撤销历史
+	tester.Key(ui.Cmd, ui.KeyX)
+	if got := clip(); got != "alpha\n" {
+		t.Fatalf("无选区按 ⌘X 应写入 %q，实际为 %q", "alpha\n", got)
+	}
+	if got := ctrl.EditorState.Buffer.String(); got != "beta" {
+		t.Fatalf("⌘X 后文本应为 %q，实际为 %q", "beta", got)
+	}
+	if !ctrl.EditorState.Buffer.CanUndo() {
+		t.Fatal("⌘X 后应存在可撤销步骤")
+	}
+}
+
+// TestKeymapMigrationAddsCopyCutBindings 验证旧配置会补齐复制/剪切绑定，而其它命令清空后仍保持清空
+func TestKeymapMigrationAddsCopyCutBindings(t *testing.T) {
+	def := CreateDefaultKeymapConfig()
+
+	// 构造一份旧版本文件：不含新增的 copy/cut 命令
+	old := KeymapConfig{Bindings: map[CommandID]KeyBinding{}}
+	for id, binding := range def.Bindings {
+		if id != CmdCopy && id != CmdCut {
+			old.Bindings[id] = binding
+		}
+	}
+	migrated := normalizeLoadedKeymap(old, def)
+	copyBinding, ok := migrated.Bindings[CmdCopy]
+	if !ok || copyBinding.Key != ui.KeyC || copyBinding.Mods != ui.Cmd {
+		t.Fatalf("旧配置应补上 ⌘C 复制绑定，实际为 %+v (ok=%v)", copyBinding, ok)
+	}
+	cutBinding, ok := migrated.Bindings[CmdCut]
+	if !ok || cutBinding.Key != ui.KeyX || cutBinding.Mods != ui.Cmd {
+		t.Fatalf("旧配置应补上 ⌘X 剪切绑定，实际为 %+v (ok=%v)", cutBinding, ok)
+	}
+	// 补齐后的配置能直接匹配 ⌘C
+	if matched, hit := MatchCommand(migrated, ui.InputEvent{
+		Kind: ui.InputKeyDown,
+		Key:  ui.KeyC,
+		Code: ui.CodeKeyC,
+		Mods: ui.Cmd,
+	}, CreateLanguagePlugins()[0].Capabilities); !hit || matched.CommandID != CmdCopy {
+		t.Fatalf("迁移后 ⌘C 应命中 copy，实际为 %+v (ok=%v)", matched, hit)
+	}
+
+	// 其它命令被用户清空后，加载时不应被默认值复活
+	current := CreateDefaultKeymapConfig()
+	delete(current.Bindings, CmdDeleteLine)
+	if _, revived := normalizeLoadedKeymap(current, def).Bindings[CmdDeleteLine]; revived {
+		t.Fatal("用户已清空的删除行快捷键不应被重新补回")
 	}
 }

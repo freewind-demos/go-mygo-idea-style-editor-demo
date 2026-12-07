@@ -2,7 +2,7 @@
 
 ## 简介
 
-本 Demo 基于 Go 与原生 GPU 桌面框架 MyGo（`github.com/egoist/mygo`）结合 Tree-sitter 与 Goldmark 语法解析器，从零构建了一个具备 33 条 IDEA 风格快捷键、可逆多光标与选区历史栈、AST 语义扩选、能力裁剪多语言切换及实时快捷键录制的独立桌面代码编辑器应用。
+本 Demo 基于 Go 与原生 GPU 桌面框架 MyGo（`github.com/egoist/mygo`）结合 Tree-sitter 与 Goldmark 语法解析器，从零构建了一个具备 35 条 IDEA 风格快捷键、可逆多光标与选区历史栈、AST 语义扩选、无选区按行复制/剪切、能力裁剪多语言切换及实时快捷键录制的独立桌面代码编辑器应用。
 
 ## 快速开始
 
@@ -24,7 +24,7 @@ go build -o go-mygo-idea-style-editor-demo .
 
 ## 注意事项
 
-- 应用启动后会加载当前仓库根目录下的 `keymap.json` 自定义快捷键配置（已加入 `.gitignore`）；可通过侧边栏右上角的「恢复默认」随时重置为全量 33 条 macOS IDEA 默认键位。
+- 应用启动后会加载当前仓库根目录下的 `keymap.json` 自定义快捷键配置（已加入 `.gitignore`）；可通过侧边栏右上角的「恢复默认」随时重置为全量 35 条 macOS IDEA 默认键位。
 - Tree-sitter（TypeScript、Python、Go）依赖 CGO 编译运行；Markdown 借助 Goldmark 解析文档大纲并对围栏代码块注入 Tree-sitter 子树分析；Go 代码格式化调用标准库 `go/format`，TypeScript、Python 与 Markdown 使用内置结构化排版器，Plain Text 模式会自动裁剪注释、格式化与大纲能力。
 - 本项目使用 `mygo v0.11.1` 的即时模式 `ui.Context` 与 `ui/editor` 原生编辑器组件，全套代码均在无网页内核的单一二进制内直接通过 GPU 渲染。
 
@@ -54,12 +54,14 @@ go build -o go-mygo-idea-style-editor-demo .
 ### 3. 关键代码解读
 
 1. **快捷键协议与配置持久化（[keymap.go](keymap.go)）**
-   定义全部 33 个 `CommandID`、分组顺序、语言能力依赖及 macOS 符号格式化工具；`MatchCommand` 实现“精确匹配优先 + 控制符剥离扩选”，`FindConflicts` 动态计算当前启用命令间的冲突警告，配置通过 JSON 持久化到仓库根目录下的 `keymap.json`。
+   定义全部 35 个 `CommandID`、分组顺序、语言能力依赖及 macOS 符号格式化工具；`MatchCommand` 实现“精确匹配优先 + 控制符剥离扩选”，`FindConflicts` 动态计算当前启用命令间的冲突警告，配置通过 JSON 持久化到仓库根目录下的 `keymap.json`。
 2. **UTF-8 安全文本演算引擎（[document_ops.go](document_ops.go)）**
    所有行号列号、词边界与多光标合并均基于 `ClampOffset` 对齐 UTF-8 字符起点，确保中文注释或文本下不发生截断；`ComputeExpandedSelection` 结合 `crossesStructuralBoundary` 过滤跨块边界的半截行，保证括号内扩选与缩小栈的准确性。
 3. **Tree-sitter 与 Goldmark 多语言插件（[lang_plugins.go](lang_plugins.go)）**
    分别为 TypeScript、Python、Go 接入官方 `go-tree-sitter` 语法树提取结构化大纲与非代码屏蔽区，为 Go 接入标准库 `go/format`；为 Markdown 接入 `goldmark` 提取标题层级并对围栏代码块执行二次 Tree-sitter 解析；Plain Text 模式则完全剥离语法能力以演示快捷键裁剪。
-4. **状态机协调与可逆栈（[engine.go](engine.go)）**
+4. **无选区按行复制与剪切（[document_ops.go](document_ops.go)、[engine.go](engine.go)）**
+   `ExtractClipboardText` 在全部光标折叠时按文档行号升序去重，每行补末尾 `\n` 写入剪贴板（空文档得到空串）；存在非空选区时只提取这些选区并以 `\n` 拼接。`CutSelections` 在折叠态复用 `DeleteLines` 的整行删除语义，在有选区时只移除非空区间，混排的折叠光标仅被前方删除的字节顶左。控制器同时接管 `Cmd+C` / `Cmd+X` 按键与系统「编辑」菜单回传的 `InputCommand("copy"/"cut")`，避免无选区时被原生文本系统当成空操作。
+5. **状态机协调与可逆栈（[engine.go](engine.go)）**
    `EditorController` 持有 `columnAnchor`、`selectionHistory`、`bracketHistory` 与 `occurrenceHistory` 四组瞬态栈，在光标移动或任意文本编辑时自动清理失效栈；通过 `applyMinimalEdit` 仅向 `editor.Buffer` 提交公共前后缀之间的最小差异，保证每条行编辑命令都可单步 `⌘Z` 撤销。
-5. **原生桌面布局与即时录制（[app_ui.go](app_ui.go)、[main.go](main.go)）**
+6. **原生桌面布局与即时录制（[app_ui.go](app_ui.go)、[main.go](main.go)）**
    `EditorApp.Render` 构建顶部状态胶囊与语言切换栏、左侧 GPU 编辑区、右侧带冲突提示和内联按键录制器的命令面板，以及支持方向键上下切换的 `ui.Modal` 文件大纲弹窗。

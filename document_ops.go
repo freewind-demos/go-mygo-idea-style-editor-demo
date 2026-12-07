@@ -481,6 +481,73 @@ func DeleteLines(text string, sels []Selection) TextEditResult {
 	}
 }
 
+// ExtractClipboardText 按 IDEA 语义提取写往系统剪贴板的文本
+// 全部光标折叠时按行复制：按文档行号升序去重，每行带末尾换行符，完全空文档得到空串；
+// 存在非空选区时只提取这些选区，按顺序以换行符拼接，折叠光标不参与。
+func ExtractClipboardText(text string, sels []Selection) string {
+	norm := NormalizeSelections(sels, text)
+	var blocks []string
+	for _, s := range norm {
+		if s.Empty() {
+			continue
+		}
+		r := s.Ordered()
+		blocks = append(blocks, text[r.Start:r.End])
+	}
+	if len(blocks) > 0 {
+		return strings.Join(blocks, "\n")
+	}
+	// 完全空文档没有行可复制，返回空串，而不是一个孤立的换行符
+	if text == "" {
+		return ""
+	}
+	bounds := ComputeLineBounds(text)
+	var b strings.Builder
+	// uniqueSelectedLines 已保证行号升序且唯一，多个光标落在同一行只出现一次
+	for _, idx := range uniqueSelectedLines(text, norm) {
+		b.WriteString(text[bounds[idx].Start:bounds[idx].End])
+		b.WriteByte('\n')
+	}
+	return b.String()
+}
+
+// CutSelections 剪切当前选区，返回写往剪贴板的文本与剪切后的文本和光标
+// 全部光标折叠时等同「复制行 + 删除这些行」，删除结果复用 DeleteLines 的整行语义；
+// 存在非空选区时仅移除非空区间，折叠光标只是被前方删掉的字节顶左，不额外吞掉字符。
+func CutSelections(text string, sels []Selection) (string, TextEditResult) {
+	clipText := ExtractClipboardText(text, sels)
+	norm := NormalizeSelections(sels, text)
+	hasNonEmpty := slices.ContainsFunc(norm, func(s Selection) bool { return !s.Empty() })
+	if !hasNonEmpty {
+		return clipText, DeleteLines(text, norm)
+	}
+
+	var b strings.Builder
+	cursor := 0
+	removed := 0
+	nextSels := make([]Selection, 0, len(norm))
+	// norm 按位置升序且已合并重叠选区，一趟扫描即可拼接剩余文本
+	for _, s := range norm {
+		r := s.Ordered()
+		if s.Empty() {
+			// 折叠光标前面被删掉多少字节，它自己就向左挪多少字节
+			nextSels = append(nextSels, Collapsed(s.Head-removed))
+			continue
+		}
+		b.WriteString(text[cursor:r.Start])
+		cursor = r.End
+		// 折叠位置为该选区起点减去它前面已删除的字节数
+		nextSels = append(nextSels, Collapsed(r.Start-removed))
+		removed += r.End - r.Start
+	}
+	b.WriteString(text[cursor:])
+	newText := b.String()
+	return clipText, TextEditResult{
+		Text:       newText,
+		Selections: NormalizeSelections(nextSels, newText),
+	}
+}
+
 // DuplicateLines 将选区触及的行复制到紧邻下方，光标跟随落到复制行
 func DuplicateLines(text string, sels []Selection) TextEditResult {
 	lines := strings.Split(text, "\n")

@@ -3,6 +3,7 @@ package main
 import (
 	"slices"
 
+	"github.com/egoist/mygo"
 	"github.com/egoist/mygo/ui"
 	"github.com/egoist/mygo/ui/editor"
 )
@@ -47,6 +48,9 @@ type EditorController struct {
 	focusEditorReq bool
 	// focusRecordReq 置为 true 时在下一帧将焦点交给快捷键录制捕获框
 	focusRecordReq bool
+
+	// writeClipboard 是写入系统剪贴板的端口，测试中可换成内存记录器
+	writeClipboard func(string)
 }
 
 // NewEditorController 初始化包含默认语言插件与全量快捷键的编辑器控制器
@@ -61,6 +65,8 @@ func NewEditorController(plugins []*LanguagePlugin) *EditorController {
 		Keymap:             LoadKeymapConfig(),
 		LastActionTitle:    "就绪",
 		OutlineActiveIndex: -1,
+		// 默认直接写 macOS 系统剪贴板，使复制内容可粘贴到其它应用
+		writeClipboard: func(payload string) { mygo.Clipboard.WriteText(payload) },
 	}
 	buf := editor.NewBuffer(ctrl.ActivePlugin.Sample)
 	ctrl.EditorState = &editor.State{
@@ -235,6 +241,17 @@ func (c *EditorController) HandleEditorInput(ev ui.InputEvent) bool {
 	if c.RecordingCmd != "" {
 		return true
 	}
+	// 系统「编辑」菜单的 Copy/Cut 以文本命令回传，同样需要走 IDEA 的按行语义，
+	// 否则会被原生文本系统按「无选区即空操作」吃掉
+	if ev.Kind == ui.InputCommand {
+		switch ev.Text {
+		case "copy":
+			return c.ExecuteCommand(CmdCopy, false, false)
+		case "cut":
+			return c.ExecuteCommand(CmdCut, false, false)
+		}
+		return false
+	}
 	if ev.Kind != ui.InputKeyDown {
 		return false
 	}
@@ -246,6 +263,14 @@ func (c *EditorController) HandleEditorInput(ev ui.InputEvent) bool {
 		return c.ExecuteCommand(CmdCollapseToSingleCursor, false, false)
 	}
 	return c.ExecuteCommand(matched.CommandID, matched.ExtendSelection, false)
+}
+
+// writeClipboardText 通过端口把文本写入系统剪贴板，未安装端口时静默跳过
+func (c *EditorController) writeClipboardText(payload string) {
+	if c.writeClipboard == nil {
+		return
+	}
+	c.writeClipboard(payload)
 }
 
 // ExecuteCommand 执行指定的 IDEA 风格编辑/导航命令，并返回是否实际消费了事件
@@ -337,6 +362,15 @@ func (c *EditorController) ExecuteCommand(id CommandID, extendSelection, fromSid
 		c.applySelections(MoveWordRight(text, sels, extendSelection))
 
 	// 行编辑
+	case CmdCopy:
+		// 复制不改变文本与光标，只把提取结果交给系统剪贴板
+		c.writeClipboardText(ExtractClipboardText(text, sels))
+	case CmdCut:
+		// 先按与复制完全一致的规则写剪贴板，再删除文本，保证一次 Cmd+Z 可回退
+		clipText, cutRes := CutSelections(text, sels)
+		c.writeClipboardText(clipText)
+		c.resetTransientStacks("none")
+		c.applyMinimalEdit(cutRes.Text, cutRes.Selections)
 	case CmdDeleteLine:
 		res := DeleteLines(text, sels)
 		c.resetTransientStacks("none")
@@ -561,7 +595,7 @@ func (c *EditorController) FinishRecording(id CommandID, b KeyBinding) {
 	c.focusEditorReq = true
 }
 
-// ResetDefaultKeymap 恢复全部 33 条默认快捷键设置
+// ResetDefaultKeymap 恢复全部 35 条默认快捷键设置
 func (c *EditorController) ResetDefaultKeymap() {
 	c.RecordingCmd = ""
 	c.Keymap = CreateDefaultKeymapConfig()
