@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"runtime"
 	"slices"
 	"strings"
 
@@ -706,16 +707,51 @@ func FindConflicts(cfg KeymapConfig, targetID CommandID, caps map[LanguageCapabi
 	return conflicts
 }
 
-// keymapConfigPath 返回本地持久化快捷键配置文件路径
+// findGoModRoot 从起始目录向上查找包含 go.mod 的仓库根目录
+func findGoModRoot(startDir string) (string, bool) {
+	dir := filepath.Clean(startDir)
+	for dir != "" {
+		if _, err := os.Stat(filepath.Join(dir, "go.mod")); err == nil {
+			return dir, true
+		}
+		parent := filepath.Dir(dir)
+		if parent == dir {
+			break
+		}
+		dir = parent
+	}
+	return "", false
+}
+
+// keymapConfigPath 返回当前仓库根目录下的 keymap.json 持久化路径
 func keymapConfigPath() (string, error) {
-	dir, err := os.UserConfigDir()
+	// 1. 优先从可执行文件所在目录向上定位 go.mod，避免外部目录启动时写偏路径
+	if exe, err := os.Executable(); err == nil {
+		if root, ok := findGoModRoot(filepath.Dir(exe)); ok {
+			return filepath.Join(root, "keymap.json"), nil
+		}
+	}
+	// 2. 尝试从当前工作目录向上定位 go.mod
+	if wd, err := os.Getwd(); err == nil {
+		if root, ok := findGoModRoot(wd); ok {
+			return filepath.Join(root, "keymap.json"), nil
+		}
+	}
+	// 3. 回退到源码文件所在目录向上定位 go.mod
+	if _, file, _, ok := runtime.Caller(0); ok {
+		if root, found := findGoModRoot(filepath.Dir(file)); found {
+			return filepath.Join(root, "keymap.json"), nil
+		}
+	}
+	// 4. 最终回落到当前工作目录
+	wd, err := os.Getwd()
 	if err != nil {
 		return "", err
 	}
-	return filepath.Join(dir, "go-mygo-idea-style-editor-demo", "keymap.json"), nil
+	return filepath.Join(wd, "keymap.json"), nil
 }
 
-// LoadKeymapConfig 从本地配置目录加载快捷键设置，若不存在则回退到默认配置
+// LoadKeymapConfig 从仓库根目录 keymap.json 加载快捷键设置，若不存在则回退到默认配置
 func LoadKeymapConfig() KeymapConfig {
 	def := CreateDefaultKeymapConfig()
 	path, err := keymapConfigPath()
@@ -743,7 +779,7 @@ func LoadKeymapConfig() KeymapConfig {
 	return loaded
 }
 
-// SaveKeymapConfig 将当前快捷键配置序列化保存至本地用户配置目录
+// SaveKeymapConfig 将当前快捷键配置序列化保存至仓库根目录 keymap.json
 func SaveKeymapConfig(cfg KeymapConfig) {
 	path, err := keymapConfigPath()
 	if err != nil {

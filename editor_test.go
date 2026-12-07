@@ -1,6 +1,8 @@
 package main
 
 import (
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 
@@ -393,5 +395,29 @@ func TestHeadlessUIAppRender(t *testing.T) {
 	tester.Frame()
 	if ctrl.OutlineOpen {
 		t.Fatal("切换语言后大纲弹窗应自动关闭")
+	}
+}
+
+// TestKeymapConfigPathInRepoRoot 验证即便工作目录不在仓库根目录，keymap.json 仍定位在仓库 go.mod 同级目录
+func TestKeymapConfigPathInRepoRoot(t *testing.T) {
+	origWD, err := os.Getwd()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = os.Chdir(origWD) }()
+
+	if err := os.Chdir(os.TempDir()); err != nil {
+		t.Fatal(err)
+	}
+	cfgPath, err := keymapConfigPath()
+	if err != nil {
+		t.Fatalf("keymapConfigPath 返回错误: %v", err)
+	}
+	repoDir := filepath.Dir(cfgPath)
+	if filepath.Base(cfgPath) != "keymap.json" {
+		t.Fatalf("配置文件名应为 keymap.json，实际为 %q", cfgPath)
+	}
+	if _, err := os.Stat(filepath.Join(repoDir, "go.mod")); err != nil {
+		t.Fatalf("keymap.json 所在目录 %q 未找到 go.mod: %v", repoDir, err)
 	}
 }

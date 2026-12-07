@@ -1,5 +1,6 @@
-# 编译产物
+# 编译产物与本地快捷键配置
 /go-mygo-idea-style-editor-demo
+/keymap.json
 *.exe
 *.test
 *.out

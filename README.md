@@ -24,7 +24,7 @@ go build -o go-mygo-idea-style-editor-demo .
 
 ## 注意事项
 
-- 应用启动后会加载本地 `~/.config/go-mygo-idea-style-editor-demo/keymap.json` 中的自定义快捷键；可通过侧边栏右上角的「恢复默认」随时重置为全量 33 条 macOS IDEA 默认键位。
+- 应用启动后会加载当前仓库根目录下的 `keymap.json` 自定义快捷键配置（已加入 `.gitignore`）；可通过侧边栏右上角的「恢复默认」随时重置为全量 33 条 macOS IDEA 默认键位。
 - Tree-sitter（TypeScript、Python、Go）依赖 CGO 编译运行；Markdown 借助 Goldmark 解析文档大纲并对围栏代码块注入 Tree-sitter 子树分析；Go 代码格式化调用标准库 `go/format`，TypeScript、Python 与 Markdown 使用内置结构化排版器，Plain Text 模式会自动裁剪注释、格式化与大纲能力。
 - 本项目使用 `mygo v0.11.1` 的即时模式 `ui.Context` 与 `ui/editor` 原生编辑器组件，全套代码均在无网页内核的单一二进制内直接通过 GPU 渲染。
 
@@ -54,7 +54,7 @@ go build -o go-mygo-idea-style-editor-demo .
 ### 3. 关键代码解读
 
 1. **快捷键协议与配置持久化（[keymap.go](keymap.go)）**
-   定义全部 33 个 `CommandID`、分组顺序、语言能力依赖及 macOS 符号格式化工具；`MatchCommand` 实现“精确匹配优先 + 控制符剥离扩选”，`FindConflicts` 动态计算当前启用命令间的冲突警告，配置通过 JSON 持久化到用户配置目录。
+   定义全部 33 个 `CommandID`、分组顺序、语言能力依赖及 macOS 符号格式化工具；`MatchCommand` 实现“精确匹配优先 + 控制符剥离扩选”，`FindConflicts` 动态计算当前启用命令间的冲突警告，配置通过 JSON 持久化到仓库根目录下的 `keymap.json`。
 2. **UTF-8 安全文本演算引擎（[document_ops.go](document_ops.go)）**
    所有行号列号、词边界与多光标合并均基于 `ClampOffset` 对齐 UTF-8 字符起点，确保中文注释或文本下不发生截断；`ComputeExpandedSelection` 结合 `crossesStructuralBoundary` 过滤跨块边界的半截行，保证括号内扩选与缩小栈的准确性。
 3. **Tree-sitter 与 Goldmark 多语言插件（[lang_plugins.go](lang_plugins.go)）**
